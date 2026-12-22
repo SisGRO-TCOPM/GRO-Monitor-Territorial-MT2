@@ -27,7 +27,7 @@
   </header>
 
   <main>
-    
+
     <section class="municipality-card">
       <div class="municipality-heading">
         <strong>SELECIONAR MUNICÍPIO</strong>
@@ -55,7 +55,8 @@
         Município inicial: Denise-MT.
       </div>
     </section>
-<section class="status-card" id="statusCard" aria-live="assertive">
+
+    <section class="status-card" id="statusCard" aria-live="assertive">
       <div class="status-line">
         <span class="status-label">SITUAÇÃO TERRITORIAL</span>
         <span id="gpsBadge" class="pill neutral">GPS DESLIGADO</span>
@@ -158,7 +159,16 @@
 
   <audio id="alertAudio" preload="none"></audio>
 
+  <!-- Biblioteca Leaflet -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Biblioteca Supabase -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <!-- Configuração de conexão Supabase -->
+  <script src="supabase-config.js?v=1"></script>
+
+  <!-- Aplicativo principal -->
   <script src="app.js?v=6"></script>
 </body>
 </html>
