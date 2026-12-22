@@ -1,8 +1,9 @@
-/* GRO MONITOR TERRITORIAL MT2
-   Configuração de conexão Supabase
-*/
 
 "use strict";
+
+// Guarda o endereço original antes de o Supabase processar
+// os parâmetros do link de recuperação de senha.
+window.groInitialAuthUrl = window.location.href;
 
 const SUPABASE_URL =
   "https://owkfjhxrgpabhbaikerq.supabase.co";
