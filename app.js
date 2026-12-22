@@ -532,12 +532,11 @@ async function revalidateWhenOnline() {
   }
 }
 
+
 /*
   Se a sessão for encerrada pelo Supabase,
   remove também a autorização offline armazenada.
 */
-
-
 
 function registerAuthStateListener() {
   const client = getSupabaseClient();
@@ -553,48 +552,6 @@ function registerAuthStateListener() {
           "A sessão foi encerrada. Faça login novamente para utilizar o aplicativo."
         );
       }
-    }
-  });
-}
-
-      return;
-    }
-
-    /*
-      Quando houver login ou restauração de sessão,
-      confirma o perfil no Supabase e grava a autorização
-      para permitir o acesso offline posteriormente.
-
-      A verificação é executada fora do callback de
-      autenticação para evitar conflitos com o Supabase.
-    */
-    if (
-      event === "SIGNED_IN" ||
-      event === "TOKEN_REFRESHED" ||
-      event === "INITIAL_SESSION"
-    ) {
-      setTimeout(async () => {
-        if (!navigator.onLine) return;
-
-        const result = await validateOnlineAuthorization();
-
-        if (result.valid) {
-          console.info(
-            "GRO MT2: autorização local gravada com sucesso."
-          );
-        } else if (result.revoked) {
-          clearLocalAuthorization();
-
-          showAccessBlocked(
-            "Acesso não autorizado. " + result.message
-          );
-        } else {
-          console.warn(
-            "Não foi possível gravar a autorização local:",
-            result.message
-          );
-        }
-      }, 0);
     }
   });
 }
