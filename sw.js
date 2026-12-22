@@ -1,49 +1,39 @@
-/* GRO Monitor Territorial MT - Service Worker */
 
-const CACHE_NAME = "gro-monitor-mt-v5";
+/* GRO Monitor Territorial MT2 - Service Worker */
+
+const CACHE_NAME = "gro-monitor-mt2-v6";
 
 const APP_FILES = [
   "./",
   "./index.html",
   "./style.css",
   "./app.js",
+  "./supabase-config.js",
   "./manifest.webmanifest",
   "./icon.svg"
+];
+
+const EXTERNAL_FILES = [
+  "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+  "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+  "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
 
-    // Armazena os arquivos individualmente para evitar
-    // que uma falha em um arquivo impeça os demais.
-    for (const file of APP_FILES) {
+    for (const file of [...APP_FILES, ...EXTERNAL_FILES]) {
       try {
-        const response = await fetch(file, { cache: "no-cache" });
+        const response = await fetch(file, {
+          cache: "no-cache"
+        });
 
         if (response.ok) {
           await cache.put(file, response);
         }
       } catch (error) {
         console.warn("Não foi possível armazenar:", file, error);
-      }
-    }
-
-    // Armazena a biblioteca Leaflet para uso offline.
-    const external = [
-      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
-      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    ];
-
-    for (const url of external) {
-      try {
-        const response = await fetch(url);
-
-        if (response.ok) {
-          await cache.put(url, response);
-        }
-      } catch (error) {
-        console.warn("Leaflet não foi armazenado:", error);
       }
     }
 
@@ -75,27 +65,32 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  if (
-    url.origin === self.location.origin ||
-    url.hostname === "unpkg.com"
-  ) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
+  const isAppFile =
+    url.origin === self.location.origin;
+
+  const isExternalLibrary =
+    url.hostname === "unpkg.com" ||
+    url.hostname === "cdn.jsdelivr.net";
+
+  if (!isAppFile && !isExternalLibrary) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+
+    try {
+      const response = await fetch(request);
+
+      if (response.ok) {
+        await cache.put(request, response.clone());
+      }
+
+      return response;
+    } catch (error) {
       const cached = await cache.match(request);
 
       if (cached) return cached;
 
-      try {
-        const response = await fetch(request);
-
-        if (response.ok) {
-          await cache.put(request, response.clone());
-        }
-
-        return response;
-      } catch (error) {
-        return Response.error();
-      }
-    })());
-  }
+      return Response.error();
+    }
+  })());
 });
