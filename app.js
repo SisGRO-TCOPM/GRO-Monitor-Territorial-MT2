@@ -1,12 +1,22 @@
 
 /* =========================================================
-   GRO MONITOR TERRITORIAL MT
+   GRO MONITOR TERRITORIAL MT2
    142 municípios de Mato Grosso
    Fonte: INTERMAT - Limite Político Administrativo
    Agrupamento pelo código IBGE (mn_cod)
+
+   INTEGRAÇÃO:
+   - Autenticação pelo Supabase (auth.js)
+   - Acesso offline para aparelho previamente autorizado
+   - Revalidação do perfil quando a conexão retornar
+   - Bloqueio se o acesso estiver desativado ou revogado
    ========================================================= */
 
 "use strict";
+
+/* =========================================================
+   CONFIGURAÇÕES
+   ========================================================= */
 
 const DB_NAME = "GRO_Monitor_MT";
 const STORE = "dados";
@@ -14,10 +24,22 @@ const BOUNDARIES_KEY = "limites_municipios_mt_v2";
 const SELECTED_KEY = "gro_municipio_selecionado";
 const DENISE_CODE = "5103452";
 
+/*
+  Marca local de autorização anterior.
+  Ela não substitui a validação no Supabase.
+  Serve somente para permitir a abertura offline
+  de uma sessão que já foi autorizada anteriormente.
+*/
+const AUTH_CACHE_KEY = "gro_mt2_autorizacao_local";
+
 const INTERMAT_URL =
   "https://intergeo.intermat.mt.gov.br/server/rest/services/INTERMAT_CARTOGRAFIA/Base_Cartografica_Completa/FeatureServer/13/query";
 
 const $ = (id) => document.getElementById(id);
+
+/* =========================================================
+   VARIÁVEIS GERAIS
+   ========================================================= */
 
 let map = null;
 let boundaryLayer = null;
@@ -37,24 +59,541 @@ let lastPosition = null;
 let alertLockUntil = 0;
 let suppressNextAlert = false;
 
+let appStarted = false;
+let offlineAuthorized = false;
+let authorizationCheckRunning = false;
+
+/* =========================================================
+   AUTENTICAÇÃO E AUTORIZAÇÃO
+   ========================================================= */
+
+function getSupabaseClient() {
+  return window.supabaseClient || null;
+}
+
+function saveLocalAuthorization(profile) {
+  if (!profile || !profile.id) return;
+
+  const authorization = {
+    id: profile.id,
+    nome: profile.nome || "",
+    perfil: profile.perfil || "",
+    autorizadoEm: new Date().toISOString()
+  };
+
+  try {
+    localStorage.setItem(
+      AUTH_CACHE_KEY,
+      JSON.stringify(authorization)
+    );
+  } catch (error) {
+    console.warn(
+      "Não foi possível armazenar a autorização local:",
+      error
+    );
+  }
+}
+
+function readLocalAuthorization() {
+  try {
+    const value = localStorage.getItem(AUTH_CACHE_KEY);
+
+    if (!value) return null;
+
+    const authorization = JSON.parse(value);
+
+    if (
+      !authorization ||
+      !authorization.id ||
+      !["administrador", "policial"].includes(authorization.perfil)
+    ) {
+      return null;
+    }
+
+    return authorization;
+
+  } catch (error) {
+    console.warn(
+      "Autorização local inválida:",
+      error
+    );
+
+    return null;
+  }
+}
+
+function clearLocalAuthorization() {
+  try {
+    localStorage.removeItem(AUTH_CACHE_KEY);
+  } catch (error) {
+    console.warn(
+      "Não foi possível limpar a autorização local:",
+      error
+    );
+  }
+}
+
+function showAccessBlocked(message) {
+  stopMonitoring();
+
+  appStarted = false;
+
+  let overlay = document.getElementById("gro-access-blocked");
+
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "gro-access-blocked";
+
+    overlay.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 999999;
+      background: #101d2b;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    `;
+
+    overlay.innerHTML = `
+      <div style="
+        width: 100%;
+        max-width: 440px;
+        background: #192d42;
+        padding: 28px;
+        border-radius: 14px;
+        box-shadow: 0 8px 35px rgba(0,0,0,.35);
+      ">
+        <div style="
+          font-size: 42px;
+          margin-bottom: 15px;
+        ">🔒</div>
+
+        <h2 style="
+          margin: 0 0 14px;
+          font-size: 22px;
+        ">ACESSO BLOQUEADO</h2>
+
+        <p id="gro-access-blocked-message" style="
+          line-height: 1.6;
+          font-size: 15px;
+        "></p>
+
+        <button id="gro-access-reload" style="
+          margin-top: 18px;
+          border: 0;
+          border-radius: 8px;
+          padding: 12px 22px;
+          background: #e3a400;
+          color: #172536;
+          font-weight: bold;
+          cursor: pointer;
+        ">TENTAR NOVAMENTE</button>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+
+    document
+      .getElementById("gro-access-reload")
+      .addEventListener("click", () => {
+        location.reload();
+      });
+  }
+
+  const messageElement = document.getElementById(
+    "gro-access-blocked-message"
+  );
+
+  if (messageElement) {
+    messageElement.textContent = message;
+  }
+}
+
+function hideAccessBlocked() {
+  const overlay = document.getElementById("gro-access-blocked");
+
+  if (overlay) {
+    overlay.remove();
+  }
+}
+
+function hideLoginOverlayForOfflineAccess() {
+  const overlay = document.getElementById("gro-auth-overlay");
+
+  if (overlay) {
+    overlay.remove();
+  }
+}
+
+async function validateOnlineAuthorization() {
+  const client = getSupabaseClient();
+
+  if (!client) {
+    return {
+      valid: false,
+      networkError: true,
+      message: "Cliente Supabase não encontrado."
+    };
+  }
+
+  try {
+    const { data: sessionData, error: sessionError } =
+      await client.auth.getSession();
+
+    if (sessionError) {
+      return {
+        valid: false,
+        networkError: true,
+        message: sessionError.message
+      };
+    }
+
+    const session = sessionData?.session;
+
+    if (!session || !session.user) {
+      return {
+        valid: false,
+        revoked: true,
+        message: "Não existe uma sessão autenticada."
+      };
+    }
+
+    const { data: profile, error } = await client
+      .from("perfis_usuarios")
+      .select("id,nome,perfil,ativo")
+      .eq("id", session.user.id)
+      .maybeSingle();
+
+    if (error) {
+      return {
+        valid: false,
+        networkError: true,
+        message: error.message
+      };
+    }
+
+    if (!profile) {
+      return {
+        valid: false,
+        revoked: true,
+        message: "O perfil do usuário não foi encontrado."
+      };
+    }
+
+    if (profile.ativo !== true) {
+      return {
+        valid: false,
+        revoked: true,
+        message: "O acesso deste usuário foi desativado."
+      };
+    }
+
+    if (
+      !["administrador", "policial"].includes(profile.perfil)
+    ) {
+      return {
+        valid: false,
+        revoked: true,
+        message: "O perfil não possui autorização para acessar o aplicativo."
+      };
+    }
+
+    if (profile.id !== session.user.id) {
+      return {
+        valid: false,
+        revoked: true,
+        message: "A identificação do usuário não corresponde à sessão."
+      };
+    }
+
+    window.groCurrentProfile = profile;
+
+    saveLocalAuthorization(profile);
+
+    return {
+      valid: true,
+      profile
+    };
+
+  } catch (error) {
+    console.error(
+      "Erro ao revalidar autorização:",
+      error
+    );
+
+    return {
+      valid: false,
+      networkError: true,
+      message: error.message || "Falha de comunicação com o Supabase."
+    };
+  }
+}
+
+async function waitForAuthorization() {
+  /*
+    PRIMEIRO: verificar se existe conexão.
+    Se estiver offline, só permite a abertura quando
+    houver autorização anterior armazenada e sessão local.
+  */
+
+  if (!navigator.onLine) {
+    const localAuthorization = readLocalAuthorization();
+
+    if (!localAuthorization) {
+      showAccessBlocked(
+        "Este aparelho ainda não possui uma autorização anterior registrada. " +
+        "Conecte-se à internet para realizar o primeiro acesso."
+      );
+
+      return false;
+    }
+
+    const client = getSupabaseClient();
+
+    if (!client) {
+      showAccessBlocked(
+        "Não foi possível localizar a sessão do Supabase. " +
+        "Conecte-se à internet e entre novamente."
+      );
+
+      return false;
+    }
+
+    try {
+      const { data, error } = await client.auth.getSession();
+
+      if (
+        error ||
+        !data?.session ||
+        data.session.user.id !== localAuthorization.id
+      ) {
+        showAccessBlocked(
+          "Não foi possível confirmar a sessão anterior deste aparelho. " +
+          "Conecte-se à internet e faça a autenticação novamente."
+        );
+
+        return false;
+      }
+
+      offlineAuthorized = true;
+
+      window.groCurrentProfile = {
+        id: localAuthorization.id,
+        nome: localAuthorization.nome,
+        perfil: localAuthorization.perfil,
+        ativo: true
+      };
+
+      hideLoginOverlayForOfflineAccess();
+
+      console.info(
+        "GRO MT2: acesso offline permitido com autorização anterior."
+      );
+
+      return true;
+
+    } catch (error) {
+      console.error(
+        "Erro ao verificar sessão offline:",
+        error
+      );
+
+      showAccessBlocked(
+        "Não foi possível confirmar a sessão armazenada. " +
+        "Conecte-se à internet para autenticar novamente."
+      );
+
+      return false;
+    }
+  }
+
+  /*
+    COM INTERNET:
+    aguarda a validação realizada pelo auth.js existente.
+  */
+
+  if (
+    !window.groAuthReady ||
+    typeof window.groAuthReady.then !== "function"
+  ) {
+    showAccessBlocked(
+      "O módulo de autenticação não foi carregado. " +
+      "Verifique se o auth.js está corretamente incluído no index.html."
+    );
+
+    return false;
+  }
+
+  try {
+    const authorized = await window.groAuthReady;
+
+    if (
+      authorized !== true ||
+      !window.groCurrentProfile ||
+      !window.groCurrentProfile.id
+    ) {
+      return false;
+    }
+
+    offlineAuthorized = false;
+
+    saveLocalAuthorization(window.groCurrentProfile);
+
+    return true;
+
+  } catch (error) {
+    console.error(
+      "Falha na autenticação:",
+      error
+    );
+
+    return false;
+  }
+}
+
+async function revalidateWhenOnline() {
+  if (
+    !appStarted ||
+    !offlineAuthorized ||
+    authorizationCheckRunning ||
+    !navigator.onLine
+  ) {
+    return;
+  }
+
+  authorizationCheckRunning = true;
+
+  try {
+    $("statusDetail").textContent =
+      "Conexão restabelecida. Verificando autorização no Supabase...";
+
+    const result = await validateOnlineAuthorization();
+
+    if (result.valid) {
+      offlineAuthorized = false;
+
+      hideAccessBlocked();
+
+      $("statusDetail").textContent =
+        "Acesso confirmado. Aplicativo conectado e autorização validada.";
+
+      console.info(
+        "GRO MT2: autorização revalidada com sucesso."
+      );
+
+      return;
+    }
+
+    /*
+      Falha de comunicação não significa necessariamente
+      que o usuário foi revogado. Mantém o funcionamento
+      offline e tentará novamente na próxima conexão.
+    */
+
+    if (result.networkError) {
+      $("statusDetail").textContent =
+        "Não foi possível concluir a verificação no Supabase. " +
+        "O aplicativo continuará utilizando os dados locais. " +
+        "A validação será tentada novamente.";
+
+      console.warn(
+        "Revalidação pendente:",
+        result.message
+      );
+
+      return;
+    }
+
+    /*
+      Perfil inexistente, inativo ou sessão encerrada:
+      bloqueia o aplicativo.
+    */
+
+    clearLocalAuthorization();
+
+    const client = getSupabaseClient();
+
+    if (client) {
+      await client.auth.signOut().catch(() => {});
+    }
+
+    showAccessBlocked(
+      "Seu acesso não está mais autorizado. " +
+      result.message +
+      " Entre em contato com o administrador do sistema."
+    );
+
+  } finally {
+    authorizationCheckRunning = false;
+  }
+}
+
+/*
+  Se a sessão for encerrada pelo Supabase,
+  remove também a autorização offline armazenada.
+*/
+
+function registerAuthStateListener() {
+  const client = getSupabaseClient();
+
+  if (!client || !client.auth) return;
+
+  client.auth.onAuthStateChange((event) => {
+    if (event === "SIGNED_OUT") {
+      clearLocalAuthorization();
+
+      if (appStarted) {
+        showAccessBlocked(
+          "A sessão foi encerrada. Faça login novamente para utilizar o aplicativo."
+        );
+      }
+    }
+  });
+}
+
 /* =========================================================
    CONEXÃO
    ========================================================= */
 
 function setConnection() {
-  $("connection").textContent =
+  const connection = $("connection");
+
+  if (!connection) return;
+
+  connection.textContent =
     navigator.onLine ? "ONLINE" : "OFFLINE";
 }
 
-window.addEventListener("online", () => {
+window.addEventListener("online", async () => {
   setConnection();
 
-  if (!boundariesByCode.size) {
+  if (!appStarted) return;
+
+  if (offlineAuthorized) {
+    await revalidateWhenOnline();
+  }
+
+  if (
+    appStarted &&
+    !boundariesByCode.size &&
+    navigator.onLine
+  ) {
     fetchOfficialBoundaries();
   }
 });
 
-window.addEventListener("offline", setConnection);
+window.addEventListener("offline", () => {
+  setConnection();
+
+  if (appStarted) {
+    $("statusDetail").textContent =
+      "Sem conexão com a internet. O monitoramento continuará utilizando os dados armazenados neste aparelho.";
+  }
+});
 
 /* =========================================================
    BANCO DE DADOS INDEXEDDB
@@ -288,6 +827,7 @@ function initMap() {
   if (!window.L) {
     $("statusDetail").textContent =
       "Biblioteca do mapa não carregada. Verifique a internet.";
+
     return;
   }
 
@@ -632,6 +1172,8 @@ function updateMapLegend(neighborCount) {
    ========================================================= */
 
 async function fetchOfficialBoundaries() {
+  if (!appStarted) return;
+
   $("boundaryState").textContent = "CARREGANDO...";
   $("statusDetail").textContent =
     "Consultando os limites territoriais oficiais do INTERMAT...";
@@ -780,6 +1322,7 @@ function loadMunicipality(code, saveSelection = true) {
   if (!municipality) {
     $("statusDetail").textContent =
       "Selecione um município válido.";
+
     return;
   }
 
@@ -941,12 +1484,10 @@ function triggerAlert(inside) {
 
   alertLockUntil = now + 8000;
 
-  // Vibração original
   if (navigator.vibrate) {
     navigator.vibrate([500, 180, 500, 180, 800]);
   }
 
-  // Alerta sonoro original
   try {
     const AudioContext =
       window.AudioContext || window.webkitAudioContext;
@@ -985,7 +1526,6 @@ function triggerAlert(inside) {
     console.warn("Áudio indisponível:", error);
   }
 
-  // Aviso falado em português brasileiro
   try {
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -1002,6 +1542,7 @@ function triggerAlert(inside) {
       fala.volume = 1;
 
       window.speechSynthesis.speak(fala);
+
     } else {
       console.warn("Este navegador não oferece síntese de voz.");
     }
@@ -1015,6 +1556,8 @@ function triggerAlert(inside) {
    ========================================================= */
 
 function onPosition(position) {
+  if (!appStarted) return;
+
   const {
     latitude,
     longitude,
@@ -1094,6 +1637,7 @@ function onPosition(position) {
 
   if (suppressNextAlert) {
     suppressNextAlert = false;
+
   } else if (
     (lastInside === null && !inside) ||
     (lastInside !== null && lastInside !== inside)
@@ -1127,15 +1671,19 @@ function onGpsError(error) {
    ========================================================= */
 
 function startMonitoring() {
+  if (!appStarted) return;
+
   if (!boundary) {
     $("statusDetail").textContent =
       "Carregue um município antes de iniciar o monitoramento.";
+
     return;
   }
 
   if (!navigator.geolocation) {
     $("statusDetail").textContent =
       "Este navegador não oferece suporte à geolocalização.";
+
     return;
   }
 
@@ -1178,14 +1726,23 @@ function stopMonitoring() {
 
   watchId = null;
 
-  $("startBtn").disabled = false;
-  $("stopBtn").disabled = true;
+  const startButton = $("startBtn");
+  const stopButton = $("stopBtn");
 
-  $("gpsBadge").textContent = "GPS PARADO";
-  $("gpsBadge").className = "pill neutral";
+  if (startButton) startButton.disabled = false;
+  if (stopButton) stopButton.disabled = true;
 
-  $("statusDetail").textContent =
-    "Monitoramento encerrado pelo usuário.";
+  const badge = $("gpsBadge");
+
+  if (badge) {
+    badge.textContent = "GPS PARADO";
+    badge.className = "pill neutral";
+  }
+
+  if ($("statusDetail")) {
+    $("statusDetail").textContent =
+      "Monitoramento encerrado pelo usuário.";
+  }
 }
 
 /* =========================================================
@@ -1276,11 +1833,14 @@ $("startBtn").addEventListener("click", startMonitoring);
 $("stopBtn").addEventListener("click", stopMonitoring);
 
 $("locateBtn").addEventListener("click", () => {
+  if (!appStarted) return;
+
   if (lastPosition && map) {
     map.setView(
       [lastPosition.latitude, lastPosition.longitude],
       15
     );
+
   } else if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
       onPosition,
@@ -1293,32 +1853,59 @@ $("locateBtn").addEventListener("click", () => {
 $("downloadKmlBtn").addEventListener("click", downloadKML);
 
 $("retryBoundaryBtn").addEventListener("click", async () => {
+  if (!appStarted) return;
+
   $("retryBoundaryBtn").disabled = true;
 
-  await fetchOfficialBoundaries();
-
-  $("retryBoundaryBtn").disabled = false;
+  try {
+    await fetchOfficialBoundaries();
+  } finally {
+    $("retryBoundaryBtn").disabled = false;
+  }
 });
 
 $("loadMunicipalityBtn").addEventListener("click", () => {
+  if (!appStarted) return;
+
   const code = $("municipalitySelect").value;
   loadMunicipality(code);
 });
 
 $("municipalitySearch").addEventListener("input", () => {
+  if (!appStarted) return;
+
   populateMunicipalitySelect();
 });
 
 /* =========================================================
-   INICIALIZAÇÃO
+   INICIALIZAÇÃO DO APLICATIVO
    ========================================================= */
 
-(async function boot() {
+async function initializeApplication() {
   setConnection();
+
+  registerAuthStateListener();
+
+  const authorized = await waitForAuthorization();
+
+  if (!authorized) {
+    return;
+  }
+
+  hideAccessBlocked();
+
+  appStarted = true;
+
+  /*
+    A partir daqui o aplicativo está autorizado.
+    Somente agora inicia o mapa e carrega os dados.
+  */
+
   initMap();
 
   $("gpsBadge").textContent = "GPS NÃO INICIADO";
-  $("territoryStatus").textContent = "AGUARDANDO LIMITE MUNICIPAL";
+  $("territoryStatus").textContent =
+    "AGUARDANDO LIMITE MUNICIPAL";
 
   $("startBtn").disabled = false;
   $("stopBtn").disabled = true;
@@ -1328,11 +1915,20 @@ $("municipalitySearch").addEventListener("input", () => {
     "serviceWorker" in navigator &&
     location.protocol.startsWith("http")
   ) {
-    navigator.serviceWorker.register("./sw.js?v=6")
+    navigator.serviceWorker.register("./sw.js?v=7")
       .catch((error) => {
-        console.warn("Falha ao registrar Service Worker:", error);
+        console.warn(
+          "Falha ao registrar Service Worker:",
+          error
+        );
       });
   }
+
+  /*
+    Primeiro tenta carregar os limites armazenados.
+    Assim o aplicativo pode funcionar sem consultar
+    novamente o INTERMAT quando já possui a base local.
+  */
 
   const cached = await readBoundaries().catch(() => null);
 
@@ -1350,7 +1946,45 @@ $("municipalitySearch").addEventListener("input", () => {
       fetchOfficialBoundaries();
     }
 
-  } else {
+  } else if (navigator.onLine) {
     await fetchOfficialBoundaries();
+
+  } else {
+    $("boundaryState").textContent = "SEM BASE LOCAL";
+    $("downloadKmlBtn").disabled = true;
+
+    $("statusDetail").textContent =
+      "Este aparelho ainda não possui os limites municipais armazenados. " +
+      "Conecte-se à internet para carregar a base territorial.";
   }
-})();
+
+  if (offlineAuthorized) {
+    $("statusDetail").textContent =
+      "Acesso offline autorizado. Utilizando os dados armazenados neste aparelho. " +
+      "A autorização será revalidada quando a conexão retornar.";
+  }
+
+  console.info(
+    "GRO Monitor Territorial MT2 iniciado.",
+    {
+      modo: offlineAuthorized ? "OFFLINE" : "ONLINE",
+      perfil: window.groCurrentProfile?.perfil || "não identificado"
+    }
+  );
+}
+
+/* =========================================================
+   INICIAR
+   ========================================================= */
+
+initializeApplication().catch((error) => {
+  console.error(
+    "Erro ao inicializar o GRO Monitor Territorial MT2:",
+    error
+  );
+
+  showAccessBlocked(
+    "Ocorreu um erro durante a inicialização do aplicativo. " +
+    "Verifique a conexão e tente novamente."
+  );
+});
