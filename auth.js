@@ -2,6 +2,7 @@
 /* =========================================================
    GRO MONITOR TERRITORIAL MT2
    AUTENTICAÇÃO E CONTROLE DE ACESSO
+   SUPORTE A FUNCIONAMENTO OFFLINE
    ========================================================= */
 
 "use strict";
@@ -9,13 +10,21 @@
 (function () {
   const supabaseClient = window.supabaseClient;
 
+  const PROFILE_CACHE_KEY = "gro_mt2_perfil_autorizado";
+
   let liberarAplicativo;
+  let perfilAtual = null;
+  let verificandoAcesso = false;
 
   window.groAuthReady = new Promise((resolve) => {
     liberarAplicativo = resolve;
   });
 
   window.groCurrentProfile = null;
+
+  /* =======================================================
+     ESTILOS
+     ======================================================= */
 
   const style = document.createElement("style");
 
@@ -163,18 +172,24 @@
 
   document.head.appendChild(style);
 
+  /* =======================================================
+     TELA DE LOGIN
+     ======================================================= */
+
   const overlay = document.createElement("div");
   overlay.id = "gro-auth-overlay";
 
   overlay.innerHTML = `
     <div id="gro-auth-box">
       <h2>GRO Monitor Territorial MT</h2>
+
       <p class="gro-auth-subtitle">
         Acesso restrito aos policiais autorizados
       </p>
 
       <form id="gro-auth-form">
         <label for="gro-auth-email">E-mail</label>
+
         <input
           id="gro-auth-email"
           type="email"
@@ -184,6 +199,7 @@
         >
 
         <label for="gro-auth-password">Senha</label>
+
         <input
           id="gro-auth-password"
           type="password"
@@ -219,27 +235,100 @@
 
   function setLoading(loading) {
     submitButton.disabled = loading;
-    submitButton.textContent = loading ? "VERIFICANDO..." : "ENTRAR";
+    submitButton.textContent = loading
+      ? "VERIFICANDO..."
+      : "ENTRAR";
   }
 
+  /* =======================================================
+     PERFIL AUTORIZADO SALVO NO APARELHO
+     ======================================================= */
+
+  function saveCachedProfile(profile) {
+    try {
+      const data = {
+        id: profile.id,
+        nome: profile.nome || "Usuário",
+        perfil: profile.perfil,
+        ativo: profile.ativo,
+        autorizadoEm: new Date().toISOString()
+      };
+
+      localStorage.setItem(
+        PROFILE_CACHE_KEY,
+        JSON.stringify(data)
+      );
+
+    } catch (error) {
+      console.warn(
+        "Não foi possível salvar o perfil offline:",
+        error
+      );
+    }
+  }
+
+  function readCachedProfile(userId) {
+    try {
+      const raw = localStorage.getItem(PROFILE_CACHE_KEY);
+
+      if (!raw) return null;
+
+      const profile = JSON.parse(raw);
+
+      if (!profile || profile.id !== userId) {
+        return null;
+      }
+
+      if (profile.ativo !== true) {
+        return null;
+      }
+
+      if (
+        profile.perfil !== "administrador" &&
+        profile.perfil !== "policial"
+      ) {
+        return null;
+      }
+
+      return profile;
+
+    } catch (error) {
+      console.warn("Erro ao ler perfil offline:", error);
+      return null;
+    }
+  }
+
+  function clearCachedProfile() {
+    localStorage.removeItem(PROFILE_CACHE_KEY);
+  }
+
+  /* =======================================================
+     BARRA DO USUÁRIO
+     ======================================================= */
+
   function showUserBar(profile) {
+    const existing = document.getElementById("gro-user-bar");
+
+    if (existing) existing.remove();
+
     const bar = document.createElement("div");
     bar.id = "gro-user-bar";
 
     const info = document.createElement("span");
     info.id = "gro-user-info";
 
-    const displayName =
-      profile.nome || "Usuário";
+    const displayName = profile.nome || "Usuário";
 
     const displayRole =
       profile.perfil === "administrador"
         ? "ADMINISTRADOR"
         : "POLICIAL";
 
-    info.textContent = displayName + " · " + displayRole;
+    info.textContent =
+      displayName + " · " + displayRole;
 
     const logoutButton = document.createElement("button");
+
     logoutButton.id = "gro-logout";
     logoutButton.type = "button";
     logoutButton.textContent = "SAIR";
@@ -248,22 +337,67 @@
       logoutButton.disabled = true;
       logoutButton.textContent = "SAINDO...";
 
-      const { error } = await supabaseClient.auth.signOut();
+      try {
+        // O encerramento local também deve funcionar offline.
+        clearCachedProfile();
 
-      if (error) {
-        logoutButton.disabled = false;
-        logoutButton.textContent = "SAIR";
-        alert("Não foi possível encerrar a sessão: " + error.message);
-        return;
+        const { error } = await supabaseClient.auth.signOut({
+          scope: "local"
+        });
+
+        if (error) {
+          console.warn(
+            "Aviso ao encerrar sessão:",
+            error.message
+          );
+        }
+
+        window.location.reload();
+
+      } catch (error) {
+        console.error("Erro ao sair:", error);
+
+        // Mesmo sem internet, não mantém o perfil offline.
+        window.location.reload();
       }
-
-      window.location.reload();
     });
 
     bar.appendChild(info);
     bar.appendChild(logoutButton);
+
     document.body.appendChild(bar);
   }
+
+  /* =======================================================
+     LIBERAR APLICATIVO
+     ======================================================= */
+
+  function authorizeApplication(profile, offline = false) {
+    perfilAtual = profile;
+
+    window.groCurrentProfile = profile;
+
+    overlay.remove();
+
+    showUserBar(profile);
+
+    if (offline) {
+      console.info(
+        "Acesso autorizado pelo perfil local. Modo offline."
+      );
+    } else {
+      console.info(
+        "Acesso autorizado pelo Supabase:",
+        profile.perfil
+      );
+    }
+
+    liberarAplicativo(true);
+  }
+
+  /* =======================================================
+     VALIDAR PERFIL NO SUPABASE
+     ======================================================= */
 
   async function validateSession(session) {
     if (!session || !session.user) {
@@ -278,23 +412,41 @@
 
     if (error) {
       console.error("Erro ao consultar perfil:", error);
+
+      // Só utiliza o perfil salvo se o aparelho estiver offline.
+      if (!navigator.onLine) {
+        const cached = readCachedProfile(session.user.id);
+
+        if (cached) {
+          authorizeApplication(cached, true);
+          return true;
+        }
+      }
+
       showMessage(
         "Não foi possível verificar seu cadastro. Verifique a conexão e tente novamente."
       );
+
       return false;
     }
 
     if (!profile) {
+      clearCachedProfile();
+
       showMessage(
         "Usuário sem cadastro de perfil autorizado. Procure o administrador."
       );
+
       return false;
     }
 
     if (profile.ativo !== true) {
+      clearCachedProfile();
+
       showMessage(
         "Seu acesso está desativado. Procure o administrador."
       );
+
       return false;
     }
 
@@ -302,26 +454,25 @@
       profile.perfil !== "administrador" &&
       profile.perfil !== "policial"
     ) {
+      clearCachedProfile();
+
       showMessage(
         "Seu perfil não possui autorização para acessar o sistema."
       );
+
       return false;
     }
 
-    window.groCurrentProfile = profile;
+    saveCachedProfile(profile);
 
-    overlay.remove();
-    showUserBar(profile);
-
-    liberarAplicativo(true);
-
-    console.info(
-      "Acesso autorizado:",
-      profile.perfil
-    );
+    authorizeApplication(profile, false);
 
     return true;
   }
+
+  /* =======================================================
+     INICIALIZAÇÃO DA AUTENTICAÇÃO
+     ======================================================= */
 
   async function startAuthentication() {
     if (!supabaseClient) {
@@ -332,25 +483,43 @@
     }
 
     try {
-      const { data, error } = await supabaseClient.auth.getSession();
+      const { data, error } =
+        await supabaseClient.auth.getSession();
 
       if (error) {
-        showMessage("Erro ao verificar a sessão: " + error.message);
+        console.error("Erro ao recuperar sessão:", error);
+
+        showMessage(
+          "Não foi possível recuperar a sessão. Verifique a conexão."
+        );
+
         return;
       }
 
-      if (data.session) {
-        const authorized = await validateSession(data.session);
+      if (!data.session) {
+        showMessage(
+          navigator.onLine
+            ? "Informe seu e-mail e sua senha para entrar."
+            : "Sem conexão. É necessário ter realizado o primeiro acesso autorizado neste aparelho."
+        );
 
-        if (!authorized) {
-          await supabaseClient.auth.signOut();
-        }
+        return;
       }
+
+      await validateSession(data.session);
+
     } catch (error) {
       console.error("Erro na autenticação:", error);
-      showMessage("Não foi possível verificar sua sessão.");
+
+      showMessage(
+        "Não foi possível verificar sua sessão."
+      );
     }
   }
+
+  /* =======================================================
+     LOGIN MANUAL
+     ======================================================= */
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -360,6 +529,13 @@
 
     if (!email || !password) {
       showMessage("Informe seu e-mail e sua senha.");
+      return;
+    }
+
+    if (!navigator.onLine) {
+      showMessage(
+        "O primeiro login ou uma nova autenticação exige conexão com a internet."
+      );
       return;
     }
 
@@ -374,24 +550,143 @@
         });
 
       if (error) {
-        showMessage("Falha no login. Confira seu e-mail e sua senha.");
-        console.warn("Falha de autenticação:", error.message);
+        showMessage(
+          "Falha no login. Confira seu e-mail e sua senha."
+        );
+
+        console.warn(
+          "Falha de autenticação:",
+          error.message
+        );
+
         return;
       }
 
       const authorized = await validateSession(data.session);
 
       if (!authorized) {
-        await supabaseClient.auth.signOut();
+        await supabaseClient.auth.signOut({
+          scope: "local"
+        });
       }
 
     } catch (error) {
       console.error("Erro no login:", error);
-      showMessage("Erro de conexão. Tente novamente.");
+
+      showMessage(
+        "Erro de conexão. Tente novamente."
+      );
+
     } finally {
       setLoading(false);
     }
   });
 
+  /* =======================================================
+     REVALIDAR QUANDO A INTERNET VOLTAR
+     ======================================================= */
+
+  async function revalidateOnlineAccess() {
+    if (
+      !navigator.onLine ||
+      !supabaseClient ||
+      verificandoAcesso
+    ) {
+      return;
+    }
+
+    verificandoAcesso = true;
+
+    try {
+      const { data, error } =
+        await supabaseClient.auth.getSession();
+
+      if (error) {
+        console.warn(
+          "Não foi possível recuperar a sessão para revalidação:",
+          error
+        );
+        return;
+      }
+
+      if (!data.session) {
+        clearCachedProfile();
+        window.location.reload();
+        return;
+      }
+
+      const { data: profile, error: profileError } =
+        await supabaseClient
+          .from("perfis_usuarios")
+          .select("id,nome,perfil,ativo")
+          .eq("id", data.session.user.id)
+          .maybeSingle();
+
+      if (profileError) {
+        // Falha temporária de comunicação:
+        // mantém o acesso offline já autorizado.
+        console.warn(
+          "Revalidação pendente. O acesso atual será mantido:",
+          profileError
+        );
+        return;
+      }
+
+      const autorizado =
+        profile &&
+        profile.ativo === true &&
+        (
+          profile.perfil === "administrador" ||
+          profile.perfil === "policial"
+        );
+
+      if (!autorizado) {
+        clearCachedProfile();
+
+        await supabaseClient.auth.signOut({
+          scope: "local"
+        });
+
+        alert(
+          "Acesso bloqueado. O cadastro não está mais autorizado no sistema."
+        );
+
+        window.location.reload();
+
+        return;
+      }
+
+      saveCachedProfile(profile);
+
+      perfilAtual = profile;
+      window.groCurrentProfile = profile;
+
+      showUserBar(profile);
+
+      console.info(
+        "Acesso revalidado com sucesso no Supabase."
+      );
+
+    } catch (error) {
+      console.warn(
+        "Falha temporária na revalidação:",
+        error
+      );
+
+    } finally {
+      verificandoAcesso = false;
+    }
+  }
+
+  window.addEventListener(
+    "online",
+    revalidateOnlineAccess
+  );
+
+  /* =======================================================
+     INICIAR
+     ======================================================= */
+
   startAuthentication();
+
 })();
