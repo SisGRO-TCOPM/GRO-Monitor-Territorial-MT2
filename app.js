@@ -538,17 +538,13 @@ async function revalidateWhenOnline() {
 */
 
 
+
 function registerAuthStateListener() {
   const client = getSupabaseClient();
 
   if (!client || !client.auth) return;
 
   client.auth.onAuthStateChange((event) => {
-
-    /*
-      Quando o usuário sair da conta,
-      remove a autorização local.
-    */
     if (event === "SIGNED_OUT") {
       clearLocalAuthorization();
 
@@ -557,6 +553,9 @@ function registerAuthStateListener() {
           "A sessão foi encerrada. Faça login novamente para utilizar o aplicativo."
         );
       }
+    }
+  });
+}
 
       return;
     }
