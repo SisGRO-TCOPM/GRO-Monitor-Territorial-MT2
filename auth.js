@@ -18,10 +18,14 @@
   let liberarAplicativo;
   let revalidando = false;
   let appLiberado = false;
-  let recoveryMode =
-    location.hash.includes("type=recovery") ||
-    new URLSearchParams(location.search).get("type") === "recovery";
+  const initialAuthUrl = new URL(
+  window.groInitialAuthUrl || window.location.href
+);
 
+let recoveryMode =
+  initialAuthUrl.hash.includes("type=recovery") ||
+  initialAuthUrl.searchParams.get("type") === "recovery" ||
+  initialAuthUrl.searchParams.has("code");
   window.groCurrentProfile = null;
   window.groOfflineAuth = false;
   window.groAccessRevoked = false;
