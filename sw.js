@@ -1,13 +1,14 @@
 
 /* GRO Monitor Territorial MT2 - Service Worker */
 
-const CACHE_NAME = "gro-monitor-mt2-v6";
+const CACHE_NAME = "gro-monitor-mt2-v7";
 
 const APP_FILES = [
   "./",
   "./index.html",
   "./style.css",
   "./app.js",
+  "./auth.js",
   "./supabase-config.js",
   "./manifest.webmanifest",
   "./icon.svg"
@@ -33,7 +34,11 @@ self.addEventListener("install", (event) => {
           await cache.put(file, response);
         }
       } catch (error) {
-        console.warn("Não foi possível armazenar:", file, error);
+        console.warn(
+          "Não foi possível armazenar:",
+          file,
+          error
+        );
       }
     }
 
@@ -85,8 +90,11 @@ self.addEventListener("fetch", (event) => {
       }
 
       return response;
+
     } catch (error) {
-      const cached = await cache.match(request);
+      const cached = await cache.match(request, {
+        ignoreSearch: true
+      });
 
       if (cached) return cached;
 
