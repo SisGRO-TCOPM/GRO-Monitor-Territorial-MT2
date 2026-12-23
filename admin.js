@@ -228,6 +228,44 @@
       }
     }
 
+    async function alterarAcesso(usuario, botao) {
+      const novoEstado = !usuario.ativo;
+
+      const acao = novoEstado ? "ATIVAR" : "BLOQUEAR";
+
+      if (!confirm(
+        "Confirma " + acao.toLowerCase() +
+        " o acesso de " + (usuario.nome || usuario.email) + "?"
+      )) {
+        return;
+      }
+
+      botao.disabled = true;
+      botao.textContent = "AGUARDE...";
+
+      try {
+        const resultado = await chamarFuncao({
+          action: "set_active",
+          targetId: usuario.id,
+          ativo: novoEstado
+        });
+
+        painel.querySelector("#groAdminMessage").textContent =
+          resultado.message || "Acesso atualizado com sucesso.";
+
+        await consultarUsuarios();
+
+      } catch (erro) {
+        console.error("Erro ao alterar acesso:", erro);
+
+        painel.querySelector("#groAdminMessage").textContent =
+          erro.message || "Não foi possível alterar o acesso.";
+
+        botao.disabled = false;
+        botao.textContent = novoEstado ? "ATIVAR ACESSO" : "BLOQUEAR ACESSO";
+      }
+    }
+
     async function consultarUsuarios() {
       const mensagem = painel.querySelector("#groAdminMessage");
       const lista = painel.querySelector("#groAdminUsers");
@@ -277,6 +315,36 @@
             principal.style.cssText =
               "color:#176b36;font-weight:bold;margin:6px 0 0;";
             item.appendChild(principal);
+          }
+
+          // Não permite alterar a própria conta.
+          // A proteção da conta principal também é validada no servidor.
+          if (
+            usuario.id !== perfil.id &&
+            !usuario.administrador_principal
+          ) {
+            const acao = document.createElement("button");
+            acao.type = "button";
+            acao.textContent = usuario.ativo
+              ? "BLOQUEAR ACESSO"
+              : "ATIVAR ACESSO";
+
+            acao.style.cssText = `
+              margin-top:10px;
+              padding:9px 13px;
+              border:0;
+              border-radius:6px;
+              background:${usuario.ativo ? "#a52626" : "#176b36"};
+              color:white;
+              font-weight:bold;
+              cursor:pointer;
+            `;
+
+            acao.addEventListener("click", () => {
+              alterarAcesso(usuario, acao);
+            });
+
+            item.appendChild(acao);
           }
 
           lista.appendChild(item);
