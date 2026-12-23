@@ -176,11 +176,10 @@
     iniciarPainel();
   }
 
-  document.addEventListener(
-    "gro-auth-authorized",
-    verificarAutorizacao
-  );
-
+  window.addEventListener(
+  "gro-auth-authorized",
+  verificarAutorizacao
+);
   if (window.groCurrentProfile) {
     iniciarPainel();
   }
