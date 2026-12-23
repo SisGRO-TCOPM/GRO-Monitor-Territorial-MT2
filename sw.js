@@ -1,7 +1,7 @@
 
 /* GRO Monitor Territorial MT2 - Service Worker */
 
-const CACHE_NAME = "gro-monitor-mt2-v7";
+const CACHE_NAME = "gro-monitor-mt2-v8";
 
 const APP_FILES = [
   "./",
