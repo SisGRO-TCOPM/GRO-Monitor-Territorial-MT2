@@ -24,7 +24,9 @@
 
 let recoveryMode =
   initialAuthUrl.hash.includes("type=recovery") ||
+  initialAuthUrl.hash.includes("type=invite") ||
   initialAuthUrl.searchParams.get("type") === "recovery" ||
+  initialAuthUrl.searchParams.get("type") === "invite" ||
   initialAuthUrl.searchParams.has("code");
   window.groCurrentProfile = null;
   window.groOfflineAuth = false;
