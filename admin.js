@@ -3,12 +3,15 @@
 
 (() => {
   const FUNCTION_NAME = "gro-admin";
+  const MAIN_ADMIN_ID = "bdcd9933-3c5f-4792-be9e-68b4c4b3eb9f";
 
   function iniciarPainel() {
     const perfil = window.groCurrentProfile;
 
     if (!perfil || perfil.perfil !== "administrador") return;
     if (document.getElementById("groAdminButton")) return;
+
+    const isMainAdmin = perfil.id === MAIN_ADMIN_ID;
 
     const button = document.createElement("button");
     button.id = "groAdminButton";
@@ -51,6 +54,7 @@
         background:white;
         border-radius:12px;
         color:#222;
+        font-family:Arial,sans-serif;
       ">
         <div style="
           display:flex;
@@ -62,7 +66,11 @@
           <button id="groAdminClose" type="button">FECHAR</button>
         </div>
 
-        <p>Consulta dos usuários cadastrados no sistema.</p>
+        <div id="groAdminRegistration"></div>
+
+        <hr style="margin:20px 0">
+
+        <h3>Usuários cadastrados</h3>
 
         <button id="groAdminRefresh" type="button">
           CONSULTAR USUÁRIOS
@@ -74,6 +82,44 @@
     `;
 
     document.body.appendChild(painel);
+
+    if (isMainAdmin) {
+      painel.querySelector("#groAdminRegistration").innerHTML = `
+        <h3>Cadastrar novo policial</h3>
+
+        <form id="groAdminInviteForm">
+          <label for="groAdminName">Nome completo</label>
+          <input
+            id="groAdminName"
+            type="text"
+            minlength="3"
+            maxlength="120"
+            required
+            placeholder="Nome completo do policial"
+            style="display:block;width:100%;box-sizing:border-box;padding:11px;margin:7px 0 12px;border:1px solid #ccc;border-radius:6px"
+          >
+
+          <label for="groAdminEmail">E-mail</label>
+          <input
+            id="groAdminEmail"
+            type="email"
+            maxlength="254"
+            required
+            placeholder="E-mail do policial"
+            style="display:block;width:100%;box-sizing:border-box;padding:11px;margin:7px 0 12px;border:1px solid #ccc;border-radius:6px"
+          >
+
+          <button id="groAdminInviteButton" type="submit">
+            CADASTRAR E ENVIAR CONVITE
+          </button>
+        </form>
+
+        <p id="groAdminInviteMessage" role="status"></p>
+      `;
+    } else {
+      painel.querySelector("#groAdminRegistration").textContent =
+        "O cadastro de novos usuários é exclusivo do administrador principal.";
+    }
 
     button.addEventListener("click", () => {
       painel.style.display = "block";
@@ -88,6 +134,100 @@
       consultarUsuarios
     );
 
+    if (isMainAdmin) {
+      painel.querySelector("#groAdminInviteForm").addEventListener(
+        "submit",
+        cadastrarPolicial
+      );
+    }
+
+    async function chamarFuncao(body) {
+      const supabase = window.supabaseClient;
+
+      if (!supabase) {
+        throw new Error("Conexão com o Supabase não encontrada.");
+      }
+
+      const { data, error } = await supabase.functions.invoke(
+        FUNCTION_NAME,
+        { body }
+      );
+
+      if (error) {
+        let mensagem = error.message;
+
+        try {
+          if (error.context) {
+            const resposta = await error.context.json();
+            mensagem = resposta.error || mensagem;
+          }
+        } catch (_) {}
+
+        throw new Error(mensagem);
+      }
+
+      if (!data || data.success !== true) {
+        throw new Error(data?.error || "Não foi possível concluir a operação.");
+      }
+
+      return data;
+    }
+
+    async function cadastrarPolicial(event) {
+      event.preventDefault();
+
+      const nome = painel.querySelector("#groAdminName").value.trim();
+      const email = painel.querySelector("#groAdminEmail").value.trim();
+
+      const mensagem = painel.querySelector("#groAdminInviteMessage");
+      const cadastrar = painel.querySelector("#groAdminInviteButton");
+
+      if (nome.length < 3) {
+        mensagem.textContent = "Informe o nome completo.";
+        return;
+      }
+
+      if (!email) {
+        mensagem.textContent = "Informe o e-mail.";
+        return;
+      }
+
+      if (!confirm(
+        "Confirma o cadastro de " + nome +
+        " e o envio do convite para " + email + "?"
+      )) {
+        return;
+      }
+
+      cadastrar.disabled = true;
+      cadastrar.textContent = "CADASTRANDO...";
+      mensagem.textContent = "Criando cadastro e enviando convite...";
+
+      try {
+        const resultado = await chamarFuncao({
+          action: "invite",
+          nome,
+          email
+        });
+
+        mensagem.textContent =
+          resultado.message || "Convite enviado com sucesso!";
+
+        painel.querySelector("#groAdminInviteForm").reset();
+
+        await consultarUsuarios();
+
+      } catch (erro) {
+        console.error("Erro ao cadastrar policial:", erro);
+        mensagem.textContent =
+          erro.message || "Não foi possível cadastrar o policial.";
+
+      } finally {
+        cadastrar.disabled = false;
+        cadastrar.textContent = "CADASTRAR E ENVIAR CONVITE";
+      }
+    }
+
     async function consultarUsuarios() {
       const mensagem = painel.querySelector("#groAdminMessage");
       const lista = painel.querySelector("#groAdminUsers");
@@ -98,27 +238,7 @@
       atualizar.disabled = true;
 
       try {
-        const supabase = window.supabaseClient;
-
-        if (!supabase) {
-          throw new Error("Conexão com o Supabase não encontrada.");
-        }
-
-        const { data, error } = await supabase.functions.invoke(
-          FUNCTION_NAME,
-          {
-            body: { action: "list" }
-          }
-        );
-
-        if (error) {
-          throw error;
-        }
-
-        if (!data || data.success !== true) {
-          throw new Error(data?.error || "Não foi possível consultar os usuários.");
-        }
-
+        const data = await chamarFuncao({ action: "list" });
         const usuarios = data.users || [];
 
         mensagem.textContent =
@@ -166,20 +286,15 @@
         console.error("Erro no painel administrativo:", erro);
         mensagem.textContent =
           erro.message || "Erro ao consultar os usuários.";
+
       } finally {
         atualizar.disabled = false;
       }
     }
   }
 
-  function verificarAutorizacao() {
-    iniciarPainel();
-  }
+  window.addEventListener("gro-auth-authorized", iniciarPainel);
 
-  window.addEventListener(
-  "gro-auth-authorized",
-  verificarAutorizacao
-);
   if (window.groCurrentProfile) {
     iniciarPainel();
   }
