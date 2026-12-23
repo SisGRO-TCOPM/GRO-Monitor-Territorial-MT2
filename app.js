@@ -24,12 +24,6 @@ const BOUNDARIES_KEY = "limites_municipios_mt_v2";
 const SELECTED_KEY = "gro_municipio_selecionado";
 const DENISE_CODE = "5103452";
 
-/*
-  Marca local de autorização anterior.
-  Ela não substitui a validação no Supabase.
-  Serve somente para permitir a abertura offline
-  de uma sessão que já foi autorizada anteriormente.
-*/
 const AUTH_CACHE_KEY = "gro_mt2_autorizacao_local";
 
 const INTERMAT_URL =
@@ -334,12 +328,6 @@ async function validateOnlineAuthorization() {
 }
 
 async function waitForAuthorization() {
-  /*
-    PRIMEIRO: verificar se existe conexão.
-    Se estiver offline, só permite a abertura quando
-    houver autorização anterior armazenada e sessão local.
-  */
-
   if (!navigator.onLine) {
     const localAuthorization = readLocalAuthorization();
 
@@ -410,11 +398,6 @@ async function waitForAuthorization() {
       return false;
     }
   }
-
-  /*
-    COM INTERNET:
-    aguarda a validação realizada pelo auth.js existente.
-  */
 
   if (
     !window.groAuthReady ||
@@ -488,12 +471,6 @@ async function revalidateWhenOnline() {
       return;
     }
 
-    /*
-      Falha de comunicação não significa necessariamente
-      que o usuário foi revogado. Mantém o funcionamento
-      offline e tentará novamente na próxima conexão.
-    */
-
     if (result.networkError) {
       $("statusDetail").textContent =
         "Não foi possível concluir a verificação no Supabase. " +
@@ -507,11 +484,6 @@ async function revalidateWhenOnline() {
 
       return;
     }
-
-    /*
-      Perfil inexistente, inativo ou sessão encerrada:
-      bloqueia o aplicativo.
-    */
 
     clearLocalAuthorization();
 
@@ -531,12 +503,6 @@ async function revalidateWhenOnline() {
     authorizationCheckRunning = false;
   }
 }
-
-
-/*
-  Se a sessão for encerrada pelo Supabase,
-  remove também a autorização offline armazenada.
-*/
 
 function registerAuthStateListener() {
   const client = getSupabaseClient();
@@ -821,9 +787,8 @@ function populateMunicipalitySelect() {
 }
 
 /* =========================================================
-   MAPA
+   MAPA - CAMADAS DE VISUALIZAÇÃO
    ========================================================= */
-
 
 function initMap() {
   if (!window.L) {
@@ -831,6 +796,18 @@ function initMap() {
       "Biblioteca do mapa não carregada. Verifique a internet.";
 
     return;
+  }
+
+  const mapElement = $("map");
+
+  if (!mapElement) {
+    console.error("Elemento do mapa não encontrado no index.html.");
+    return;
+  }
+
+  if (map) {
+    map.remove();
+    map = null;
   }
 
   map = L.map("map", {
@@ -867,7 +844,7 @@ function initMap() {
     }
   );
 
-  // CAMADA 4: REFERÊNCIAS SOBRE O SATÉLITE
+  // REFERÊNCIAS SOBRE O SATÉLITE
   const satelliteLabels = L.layerGroup([
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
@@ -908,20 +885,6 @@ function initMap() {
     {
       collapsed: true,
       position: "topright"
-    }
-  ).addTo(map);
-}
-
-  map = L.map("map", {
-    zoomControl: true
-  }).setView([-14.73, -57.05], 7);
-
-  L.tileLayer(
-    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    {
-      maxZoom: 19,
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     }
   ).addTo(map);
 }
