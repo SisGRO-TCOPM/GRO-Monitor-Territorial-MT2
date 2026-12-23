@@ -824,6 +824,7 @@ function populateMunicipalitySelect() {
    MAPA
    ========================================================= */
 
+
 function initMap() {
   if (!window.L) {
     $("statusDetail").textContent =
@@ -831,6 +832,85 @@ function initMap() {
 
     return;
   }
+
+  map = L.map("map", {
+    zoomControl: true
+  }).setView([-14.73, -57.05], 7);
+
+  // CAMADA 1: MAPA DE RUAS
+  const streetLayer = L.tileLayer(
+    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {
+      maxZoom: 19,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    }
+  );
+
+  // CAMADA 2: IMAGENS DE SATÉLITE
+  const satelliteLayer = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19,
+      attribution:
+        "Tiles &copy; Esri, Maxar, Earthstar Geographics"
+    }
+  );
+
+  // CAMADA 3: RELEVO
+  const terrainLayer = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+    {
+      maxZoom: 19,
+      attribution:
+        "Tiles &copy; Esri"
+    }
+  );
+
+  // CAMADA 4: REFERÊNCIAS SOBRE O SATÉLITE
+  const satelliteLabels = L.layerGroup([
+    L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+      {
+        maxZoom: 19,
+        attribution: "Esri"
+      }
+    ),
+    L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+      {
+        maxZoom: 19,
+        attribution: "Esri"
+      }
+    )
+  ]);
+
+  // CAMADA HÍBRIDA: SATÉLITE + NOMES + ESTRADAS
+  const hybridLayer = L.layerGroup([
+    satelliteLayer,
+    satelliteLabels
+  ]);
+
+  // CAMADA INICIAL
+  streetLayer.addTo(map);
+
+  // CONTROLE DE CAMADAS
+  const baseLayers = {
+    "Mapa de ruas": streetLayer,
+    "Satélite": satelliteLayer,
+    "Relevo": terrainLayer,
+    "Satélite + nomes e estradas": hybridLayer
+  };
+
+  L.control.layers(
+    baseLayers,
+    null,
+    {
+      collapsed: true,
+      position: "topright"
+    }
+  ).addTo(map);
+}
 
   map = L.map("map", {
     zoomControl: true
